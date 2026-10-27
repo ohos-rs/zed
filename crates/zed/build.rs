@@ -28,9 +28,8 @@ fn main() {
     }
 
     if target_os == "macos" {
-        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=10.15.7");
+        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=12.0");
 
-        // Weakly link ReplayKit to ensure Zed can be used on macOS 10.15+.
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ReplayKit");
 
         // Seems to be required to enable Swift concurrency
@@ -39,7 +38,6 @@ fn main() {
         // Register exported Objective-C selectors, protocols, etc
         println!("cargo:rustc-link-arg=-Wl,-ObjC");
 
-        // weak link to support Catalina
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
 
@@ -142,20 +140,19 @@ fn main() {
 
                     match extract_result {
                         Ok(output) if output.status.success() => {
-                            let (conpty_dll_source, open_console_source) =
-                                if target_arch == "x86_64" {
-                                    (
-                                        extract_dir.join("runtimes/win-x64/native/conpty.dll"),
-                                        extract_dir
-                                            .join("build/native/runtimes/x64/OpenConsole.exe"),
-                                    )
-                                } else {
-                                    (
-                                        extract_dir.join("runtimes/win-arm64/native/conpty.dll"),
-                                        extract_dir
-                                            .join("build/native/runtimes/arm64/OpenConsole.exe"),
-                                    )
-                                };
+                            let (conpty_dll_source, open_console_source) = if target_arch
+                                == "x86_64"
+                            {
+                                (
+                                    extract_dir.join("runtimes/win-x64/native/conpty.dll"),
+                                    extract_dir.join("build/native/runtimes/x64/OpenConsole.exe"),
+                                )
+                            } else {
+                                (
+                                    extract_dir.join("runtimes/win-arm64/native/conpty.dll"),
+                                    extract_dir.join("build/native/runtimes/arm64/OpenConsole.exe"),
+                                )
+                            };
 
                             match std::fs::copy(&conpty_dll_source, &conpty_dll_target) {
                                 Ok(_) => {

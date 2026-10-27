@@ -81,6 +81,7 @@ cpal.workspace = true
 rodio.workspace = true
 
 [dev-dependencies]
+credentials_provider = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
