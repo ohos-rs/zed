@@ -327,12 +327,9 @@ impl NodeRuntime {
             .map(|(name, version)| format!("{name}@{version}"))
             .collect();
 
-        // OHOS applications cannot create symlinks. Zed launches these package scripts directly,
-        // so installing their node_modules/.bin links is unnecessary.
         let arguments: Vec<_> = packages
             .iter()
             .map(|p| p.as_str())
-            .chain(cfg!(target_env = "ohos").then_some("--no-bin-links"))
             .chain([
                 "--no-package-lock",
                 "--save-exact",
@@ -644,6 +641,7 @@ impl ManagedNodeRuntime {
             .to_path_buf();
         let configuration_path = paths::data_dir().join("node").join("ohos");
         fs::create_dir_all(configuration_path.join("cache")).await?;
+        fs::create_dir_all(paths::temp_dir()).await?;
         fs::write(configuration_path.join("blank_user_npmrc"), []).await?;
         fs::write(configuration_path.join("blank_global_npmrc"), []).await?;
 
@@ -1387,6 +1385,53 @@ pub fn npm_command_env(node_binary: &Path) -> HashMap<String, String> {
     if let Ok(node_ca_certs) = env::var(NODE_CA_CERTS_ENV_VAR) {
         if !node_ca_certs.is_empty() {
             command_env.insert(NODE_CA_CERTS_ENV_VAR.to_string(), node_ca_certs);
+        }
+    }
+
+    #[cfg(target_env = "ohos")]
+    {
+        let mut paths: Vec<PathBuf> = env::split_paths(&env_path).collect();
+        for directory in ["/data/service/hnp/bin", "/system/bin", "/vendor/bin"] {
+            let directory = PathBuf::from(directory);
+            if !paths.contains(&directory) {
+                paths.push(directory);
+            }
+        }
+        if let Ok(joined) = env::join_paths(paths) {
+            command_env.insert("PATH".into(), joined.to_string_lossy().into_owned());
+        }
+        command_env.insert(
+            "HOME".into(),
+            paths::home_dir().to_string_lossy().into_owned(),
+        );
+        command_env.insert(
+            "TMPDIR".into(),
+            paths::temp_dir().to_string_lossy().into_owned(),
+        );
+        if let Some(node_home) = node_binary.parent().and_then(Path::parent)
+            && node_home.join("include/node/config.gypi").is_file()
+        {
+            command_env.insert(
+                "npm_package_config_node_gyp_nodedir".into(),
+                node_home.to_string_lossy().into_owned(),
+            );
+        }
+        let cert_file = Path::new("/etc/ssl/certs/cacert.pem");
+        if cert_file.is_file() {
+            if env::var_os("SSL_CERT_FILE").is_none() {
+                command_env.insert("SSL_CERT_FILE".into(), "/etc/ssl/certs/cacert.pem".into());
+            }
+            if !command_env.contains_key(NODE_CA_CERTS_ENV_VAR) {
+                command_env.insert(
+                    NODE_CA_CERTS_ENV_VAR.into(),
+                    "/etc/ssl/certs/cacert.pem".into(),
+                );
+            }
+        }
+        if env::var_os("SSL_CERT_DIR").is_none()
+            && Path::new("/etc/security/certificates").is_dir()
+        {
+            command_env.insert("SSL_CERT_DIR".into(), "/etc/security/certificates".into());
         }
     }
 

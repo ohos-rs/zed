@@ -14,22 +14,388 @@ import tempfile
 import zipfile
 
 
-VERSION = "24.11.0"
+VERSION = "24.22.1"
 ARCHIVE_NAME = f"node-v{VERSION}-openharmony-arm64.tar.gz"
-ARCHIVE_SHA256 = "83e7ea2a9d6a47ae226a0e94457d9922f84aa5a4100ebce39640eeaaade12095"
-ARCHIVE_URL = f"https://ohos-node.com/dist/v{VERSION}/{ARCHIVE_NAME}"
+ARCHIVE_SHA256 = "7b0108376dd2a073d2f3dc03b6e10907e94053ef02f24cb363214b78b4c688b0"
 PACKAGE_NAME = "zed-node"
 GIT_VERSION = "2.56.0"
 SSH_VERSION = "10.6p1"
 SSH_CLIENTS = ("ssh", "scp", "sftp", "ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan")
 PACKAGE_VERSION_SERVER_VERSION = "0.0.10"
 RUST_ANALYZER_VERSION = "2026-10-12"
-RUST_TOOLCHAIN_VERSION = "1.98.1"
+RUST_TOOLCHAIN_VERSION = "1.99.1"
 CLANG_TOOLCHAIN_VERSION = "15.0.4"
+GO_TOOLCHAIN_VERSION = "1.27.3"
+GO_ARCHIVE_SHA256 = "bd47e7a65d8e2f87c884424081894d3ac259b9786122eb0f42b57f942666b24e"
 SHELL_VERSION = "1.2.0"
 
+NPM_LINK_GENTLY_SHIM = """// if the thing isn't there, skip it
+// if there's a non-symlink there already, eexist
+// if there's a symlink already, pointing somewhere else, eexist
+// if there's a symlink already, pointing into our pkg, remove it first
+// then create the symlink
 
-def stage_runtime(archive_path: Path, stage: Path):
+const { resolve, dirname, sep } = require('path')
+const { pathToFileURL } = require('url')
+const { chmod, lstat, mkdir, readFile, readlink, rm, symlink, writeFile } = require('fs/promises')
+const { log } = require('proc-log')
+const throwSignificant = er => {
+  if (er.code === 'ENOENT') {
+    return
+  }
+  if (er.code === 'EACCES') {
+    log.warn('error adding file', er.message)
+    return
+  }
+  throw er
+}
+
+const rmOpts = {
+  recursive: true,
+  force: true,
+}
+
+const SHIM_MARKER = '// @ohos-npm-bin-shim'
+
+const writeOhosBinShim = async (from, to) => {
+  const script = `#!${process.execPath}
+${SHIM_MARKER}
+const { resolve } = require('path')
+const { pathToFileURL } = require('url')
+const target = resolve(__dirname, ${JSON.stringify(from)})
+process.argv[1] = target
+try {
+  require(target)
+} catch (er) {
+  if (er && (er.code === 'ERR_REQUIRE_ASYNC_MODULE' || er.code === 'ERR_REQUIRE_ESM')) {
+    import(pathToFileURL(target).href)
+  } else {
+    throw er
+  }
+}
+`
+  await writeFile(to, script, { mode: 0o755 })
+  await chmod(to, 0o755)
+}
+
+const canFallbackToShim = er =>
+  process.platform === 'openharmony' &&
+  er &&
+  (er.code === 'EPERM' || er.code === 'EACCES' || er.code === 'ENOSYS' || er.code === 'EXDEV')
+
+// even in --force mode, we never create a link over a link we've
+// already created.  you can have multiple packages in a tree trying
+// to contend for the same bin, or the same manpage listed multiple times,
+// which creates a race condition and nondeterminism.
+const seen = new Set()
+
+const SKIP = Symbol('skip - missing or already installed')
+const CLOBBER = Symbol('clobber - ours or in forceful mode')
+
+const linkGently = async ({ path, to, from, absFrom, force }) => {
+  if (seen.has(to)) {
+    return false
+  }
+  seen.add(to)
+
+  // if the script or manpage isn't there, just ignore it.
+  // this arguably *should* be an install error of some sort,
+  // or at least a warning, but npm has always behaved this
+  // way in the past, so it'd be a breaking change
+  return Promise.all([
+    lstat(absFrom).catch(throwSignificant),
+    lstat(to).catch(throwSignificant),
+  ]).then(([stFrom, stTo]) => {
+    // not present in package, skip it
+    if (!stFrom) {
+      return SKIP
+    }
+
+    // exists! maybe clobber if we can
+    if (stTo) {
+      if (!stTo.isSymbolicLink()) {
+        if (force) {
+          return rm(to, rmOpts).then(() => CLOBBER)
+        }
+        return readFile(to, 'utf8')
+          .then(content => content.includes(SHIM_MARKER), () => false)
+          .then(isShim => (isShim ? rm(to, rmOpts).then(() => CLOBBER) : false))
+      }
+
+      return readlink(to).then(target => {
+        if (target === from) {
+          return SKIP
+        } // skip it, already set up like we want it.
+
+        target = resolve(dirname(to), target)
+        if (target === path || target.startsWith(path + sep) || force) {
+          return rm(to, rmOpts).then(() => CLOBBER)
+        }
+        // neither skip nor clobber
+        return false
+      })
+    } else {
+      // doesn't exist, dir might not either
+      return mkdir(dirname(to), { recursive: true })
+    }
+  })
+    .then(skipOrClobber => {
+      if (skipOrClobber === SKIP || skipOrClobber === false) {
+        return false
+      }
+      return symlink(from, to, 'file').catch(er => {
+        if (skipOrClobber === CLOBBER || force) {
+          return rm(to, rmOpts)
+            .then(() => symlink(from, to, 'file'))
+            .catch(retryEr => {
+              if (canFallbackToShim(retryEr)) {
+                return writeOhosBinShim(from, to)
+              }
+              throw retryEr
+            })
+        }
+        if (canFallbackToShim(er)) {
+          return writeOhosBinShim(from, to)
+        }
+        throw er
+      }).then(() => true)
+    })
+}
+
+const resetSeen = () => {
+  for (const p of seen) {
+    seen.delete(p)
+  }
+}
+
+module.exports = Object.assign(linkGently, { resetSeen })
+"""
+
+OHOS_PRELOAD_JS = """'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+const origRealpathSync = fs.realpathSync;
+const patchedRealpathSync = function realpathSync(p, options) {
+  try {
+    return origRealpathSync(p, options);
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      try {
+        return origRealpathSync.native(p, options);
+      } catch {
+        return path.resolve(typeof p === 'string' ? p : String(p));
+      }
+    }
+    throw err;
+  }
+};
+patchedRealpathSync.native = origRealpathSync.native;
+fs.realpathSync = patchedRealpathSync;
+
+if (fs.promises && typeof fs.promises.realpath === 'function') {
+  const origPromisesRealpath = fs.promises.realpath;
+  fs.promises.realpath = async function realpath(p, options) {
+    try {
+      return await origPromisesRealpath.call(this, p, options);
+    } catch (err) {
+      if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+        try {
+          return origRealpathSync.native(p, options);
+        } catch {
+          return path.resolve(typeof p === 'string' ? p : String(p));
+        }
+      }
+      throw err;
+    }
+  };
+}
+"""
+
+NODE_WRAPPER_C = r"""
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int dir_exists(const char *path) {
+    struct stat st;
+    return path && path[0] && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int file_exists(const char *path) {
+    struct stat st;
+    return path && path[0] && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int main(int argc, char **argv) {
+    const char *node_home = "/data/service/hnp/zed-node.org/zed-node_" NODE_VERSION;
+    if (!dir_exists(node_home)) {
+        node_home = "/data/app/el1/bundle/100/hnppublic/zed-node.org/zed-node_" NODE_VERSION;
+    }
+
+    const char *home = getenv("HOME");
+    if (!dir_exists(home) || access(home, W_OK) != 0) {
+        home = "/data/storage/el2/base/files";
+        setenv("HOME", home, 1);
+    }
+
+    const char *tmpdir = getenv("TMPDIR");
+    if (!dir_exists(tmpdir) || access(tmpdir, W_OK) != 0) {
+        char cache_dir[PATH_MAX];
+        char fallback_tmp[PATH_MAX];
+        snprintf(cache_dir, sizeof(cache_dir), "%s/.cache", home);
+        snprintf(fallback_tmp, sizeof(fallback_tmp), "%s/.cache/tmp", home);
+        mkdir(cache_dir, 0755);
+        mkdir(fallback_tmp, 0755);
+        setenv("TMPDIR", fallback_tmp, 1);
+    }
+
+    if (!getenv("SSL_CERT_FILE") && file_exists("/etc/ssl/certs/cacert.pem")) {
+        setenv("SSL_CERT_FILE", "/etc/ssl/certs/cacert.pem", 1);
+    }
+    if (!getenv("NODE_EXTRA_CA_CERTS") && file_exists("/etc/ssl/certs/cacert.pem")) {
+        setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/cacert.pem", 1);
+    }
+    if (!getenv("SSL_CERT_DIR") && dir_exists("/etc/security/certificates")) {
+        setenv("SSL_CERT_DIR", "/etc/security/certificates", 1);
+    }
+    if (!getenv("npm_package_config_node_gyp_nodedir")) {
+        setenv("npm_package_config_node_gyp_nodedir", node_home, 1);
+    }
+
+    char preload_path[PATH_MAX];
+    snprintf(preload_path, sizeof(preload_path), "%s/lib/ohos-preload.js", node_home);
+    const char *old_node_opts = getenv("NODE_OPTIONS");
+    if (!old_node_opts || !strstr(old_node_opts, "ohos-preload.js")) {
+        char new_node_opts[PATH_MAX * 2];
+        if (old_node_opts && old_node_opts[0]) {
+            snprintf(new_node_opts, sizeof(new_node_opts), "--require %s %s", preload_path, old_node_opts);
+        } else {
+            snprintf(new_node_opts, sizeof(new_node_opts), "--require %s", preload_path);
+        }
+        setenv("NODE_OPTIONS", new_node_opts, 1);
+    }
+
+    char node_bin_dir[PATH_MAX];
+    snprintf(node_bin_dir, sizeof(node_bin_dir), "%s/bin", node_home);
+    const char *old_path = getenv("PATH");
+    if (old_path && old_path[0]) {
+        size_t new_len = strlen(node_bin_dir) + 1 + strlen(old_path) + 1;
+        char *new_path = malloc(new_len);
+        if (new_path) {
+            snprintf(new_path, new_len, "%s:%s", node_bin_dir, old_path);
+            setenv("PATH", new_path, 1);
+            free(new_path);
+        }
+    } else {
+        setenv("PATH", node_bin_dir, 1);
+    }
+
+    char node_exe[PATH_MAX];
+    char script_path[PATH_MAX];
+    snprintf(node_exe, sizeof(node_exe), "%s/bin/node", node_home);
+    snprintf(script_path, sizeof(script_path), "%s/" TARGET_SCRIPT, node_home);
+
+    char **new_argv = calloc((size_t)argc + 4, sizeof(char *));
+    if (!new_argv) {
+        perror("calloc");
+        return 1;
+    }
+    new_argv[0] = node_exe;
+    new_argv[1] = "-r";
+    new_argv[2] = preload_path;
+    new_argv[3] = script_path;
+    for (int i = 1; i < argc; i++) {
+        new_argv[i + 3] = argv[i];
+    }
+    new_argv[argc + 3] = NULL;
+
+    execv(node_exe, new_argv);
+    perror("execv node");
+    return 127;
+}
+"""
+
+CLANG_WRAPPER_C = r"""
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int dir_exists(const char *path) {
+    struct stat st;
+    return path && path[0] && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+int main(int argc, char **argv) {
+    const char *clang_home = "/data/service/hnp/zed-clang-toolchain.org/zed-clang-toolchain_" CLANG_VERSION;
+    if (!dir_exists(clang_home)) {
+        clang_home = "/data/app/el1/bundle/100/hnppublic/zed-clang-toolchain.org/zed-clang-toolchain_" CLANG_VERSION;
+    }
+
+    char clang_exe[PATH_MAX];
+    char sysroot_arg[PATH_MAX];
+    snprintf(clang_exe, sizeof(clang_exe), "%s/llvm/bin/clang", clang_home);
+    snprintf(sysroot_arg, sizeof(sysroot_arg), "--sysroot=%s/sysroot", clang_home);
+
+    char **new_argv = calloc((size_t)argc + 8, sizeof(char *));
+    if (!new_argv) {
+        perror("calloc");
+        return 1;
+    }
+    int idx = 0;
+    new_argv[idx++] = clang_exe;
+#if IS_CXX
+    new_argv[idx++] = "--driver-mode=g++";
+#endif
+#if WITH_OHOS_TARGET
+    new_argv[idx++] = "-target";
+    new_argv[idx++] = "aarch64-linux-ohos";
+    new_argv[idx++] = sysroot_arg;
+    new_argv[idx++] = "-D__MUSL__";
+#endif
+    for (int i = 1; i < argc; i++) {
+        new_argv[idx++] = argv[i];
+    }
+    new_argv[idx] = NULL;
+
+    execv(clang_exe, new_argv);
+    perror("execv clang");
+    return 127;
+}
+"""
+
+
+def compile_elf_wrapper(sdk: Path, source_code: str, output_path: Path, defines: dict[str, str]):
+    clang = sdk.resolve() / "native/llvm/bin/clang"
+    strip = sdk.resolve() / "native/llvm/bin/llvm-strip"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    c_file = output_path.with_suffix(".wrapper.c")
+    try:
+        c_file.write_text(source_code)
+        cmd = [
+            str(clang),
+            "--target=aarch64-linux-ohos",
+            "-O2",
+            "-fPIE",
+            "-pie",
+            *[f"-D{k}={v}" for k, v in defines.items()],
+            "-o",
+            str(output_path),
+            str(c_file),
+        ]
+        subprocess.run(cmd, check=True)
+        subprocess.run([str(strip), "--strip-unneeded", str(output_path)], check=True)
+        output_path.chmod(0o755)
+    finally:
+        c_file.unlink(missing_ok=True)
+
+
+def stage_runtime(archive_path: Path, stage: Path, sdk: Path):
     with archive_path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     if digest != ARCHIVE_SHA256:
@@ -42,8 +408,22 @@ def stage_runtime(archive_path: Path, stage: Path):
             if path.is_absolute() or ".." in path.parts or path.parts[0] != distribution:
                 raise ValueError(f"Invalid archive path: {member.name}")
             relative = path.relative_to(distribution)
-            if relative not in (PurePosixPath("bin/node"), PurePosixPath("LICENSE")) and not (
+            if relative not in (
+                PurePosixPath("bin/node"),
+                PurePosixPath("lib/libc++_shared.so"),
+                PurePosixPath("LICENSE"),
+                PurePosixPath("OHOS-SDK-NOTICE.txt"),
+                PurePosixPath("BUILD-INFO.json"),
+            ) and not (
                 relative.is_relative_to("lib/node_modules/npm")
+                or relative.is_relative_to("lib/node_modules/corepack")
+                or relative.is_relative_to("include/node")
+            ):
+                continue
+            if (
+                len(relative.parts) >= 5
+                and relative.parts[:4] == ("include", "node", "openssl", "archs")
+                and relative.parts[4] != "linux-aarch64"
             ):
                 continue
             destination = stage / relative
@@ -59,7 +439,46 @@ def stage_runtime(archive_path: Path, stage: Path):
             with source, destination.open("wb") as output:
                 shutil.copyfileobj(source, output)
 
-    for required in ("bin/node", "lib/node_modules/npm/bin/npm-cli.js", "LICENSE"):
+    preload_path = stage / "lib/ohos-preload.js"
+    preload_path.write_text(OHOS_PRELOAD_JS)
+
+    for wrapper, target in (
+        ("bin/npm", "lib/node_modules/npm/bin/npm-cli.js"),
+        ("bin/npx", "lib/node_modules/npm/bin/npx-cli.js"),
+        ("bin/corepack", "lib/node_modules/corepack/dist/corepack.js"),
+        (
+            "lib/node_modules/npm/bin/node-gyp-bin/node-gyp",
+            "lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js",
+        ),
+    ):
+        compile_elf_wrapper(
+            sdk,
+            NODE_WRAPPER_C,
+            stage / wrapper,
+            {
+                "NODE_VERSION": f'"{VERSION}"',
+                "TARGET_SCRIPT": f'"{target}"',
+            },
+        )
+
+    link_gently_path = stage / "lib/node_modules/npm/node_modules/bin-links/lib/link-gently.js"
+    if not link_gently_path.is_file():
+        raise ValueError(f"Missing npm bin-links module: {link_gently_path}")
+    link_gently_path.write_text(NPM_LINK_GENTLY_SHIM)
+
+    for required in (
+        "bin/node",
+        "bin/npm",
+        "bin/npx",
+        "bin/corepack",
+        "lib/libc++_shared.so",
+        "lib/ohos-preload.js",
+        "lib/node_modules/npm/bin/npm-cli.js",
+        "lib/node_modules/npm/bin/npx-cli.js",
+        "lib/node_modules/corepack/dist/corepack.js",
+        "include/node/config.gypi",
+        "LICENSE",
+    ):
         if not (stage / required).is_file():
             raise ValueError(f"Missing runtime file: {required}")
     shutil.copyfile(
@@ -73,21 +492,36 @@ def stage_runtime(archive_path: Path, stage: Path):
         "install": {"links": [
             {"source": "/bin/node", "target": "zed-node"},
             {"source": "/bin/node", "target": "node"},
+            {"source": "/bin/npm", "target": "npm"},
+            {"source": "/bin/npx", "target": "npx"},
+            {"source": "/bin/corepack", "target": "corepack"},
         ]},
     }
     (stage / "hnp.json").write_text(json.dumps(config, indent=2) + "\n")
+    executable_paths = {
+        stage / "bin/node",
+        stage / "bin/npm",
+        stage / "bin/npx",
+        stage / "bin/corepack",
+        stage / "lib/libc++_shared.so",
+        stage / "lib/node_modules/npm/bin/npm-cli.js",
+        stage / "lib/node_modules/npm/bin/npx-cli.js",
+        stage / "lib/node_modules/npm/bin/node-gyp-bin/node-gyp",
+        stage / "lib/node_modules/corepack/dist/corepack.js",
+    }
     for path in (stage, *stage.rglob("*")):
-        path.chmod(0o755 if path.is_dir() or path == stage / "bin/node" else 0o644)
+        path.chmod(0o755 if path.is_dir() or path in executable_paths else 0o644)
 
 
 def stage_shell_runtime(sdk: Path, stage: Path):
     project = Path(__file__).resolve().parents[1]
     workdir = project / "target/native-tools/shell-build"
-    subprocess.run([
-        sys.executable, str(project / "script/build-shell.py"),
-        "--sdk", str(sdk), "--workdir", str(workdir),
-    ], check=True)
     runtime = workdir / "zed-shell"
+    if not (runtime / "version.txt").is_file() or (runtime / "version.txt").read_text().strip() != SHELL_VERSION:
+        subprocess.run([
+            sys.executable, str(project / "script/build-shell.py"),
+            "--sdk", str(sdk), "--workdir", str(workdir),
+        ], check=True)
     if (runtime / "version.txt").read_text().strip() != SHELL_VERSION:
         raise ValueError(f"Expected shell runtime {SHELL_VERSION}")
     shutil.copytree(runtime, stage, dirs_exist_ok=True)
@@ -229,13 +663,22 @@ def stage_rust_toolchain_runtime(runtime: Path, stage: Path):
         raise ValueError("Rust tools must target OpenHarmony ARM64")
     files = metadata["files"]
     commands = ("cargo", "rustc", "rustfmt", "cargo-fmt")
-    if "bin/rustdoc" in files:
-        commands += ("rustdoc",)
+    for optional_command in (
+        "rustdoc",
+        "cargo-clippy",
+        "clippy-driver",
+        "ohos-linker",
+        "rustup",
+    ):
+        if f"bin/{optional_command}" in files:
+            commands += (optional_command,)
     required = {f"bin/{command}" for command in commands}
     required.add("lib/rustlib/src/rust/library/core/src/lib.rs")
     if not required.issubset(files):
         raise ValueError("Rust runtime lacks tools or standard library sources")
     for filename, expected in files.items():
+        if filename in ("bin/rust-analyzer", "bin/rustup-init"):
+            continue
         relative = PurePosixPath(filename)
         source = runtime / filename
         if relative.is_absolute() or ".." in relative.parts or not source.resolve().is_relative_to(runtime):
@@ -261,7 +704,8 @@ def stage_rust_toolchain_runtime(runtime: Path, stage: Path):
     (stage / "hnp.json").write_text(json.dumps(configuration, indent=2) + "\n")
 
 
-def stage_clang_toolchain_runtime(runtime: Path, stage: Path):
+def stage_clang_toolchain_runtime(runtime: Path, stage: Path, sdk: Path):
+    runtime = runtime.resolve()
     metadata = json.loads((runtime.parent / "runtime.json").read_text())
     if metadata["version"] != CLANG_TOOLCHAIN_VERSION:
         raise ValueError(f"Expected native Clang {CLANG_TOOLCHAIN_VERSION}")
@@ -269,11 +713,33 @@ def stage_clang_toolchain_runtime(runtime: Path, stage: Path):
         raise ValueError("Clang tools must target OpenHarmony ARM64")
     files = metadata["files"]
     binaries = ("llvm/bin/clang", "llvm/bin/clang++", "llvm/bin/ld.lld", "llvm/bin/llvm-ar")
+    for optional_binary in ("llvm/bin/clangd", "llvm/bin/clang-format"):
+        if optional_binary in files:
+            binaries += (optional_binary,)
     required = {*binaries, "sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o",
                 "llvm/bin/aarch64-unknown-linux-ohos-clang", "licenses/clang-NOTICE"}
     if not required.issubset(files):
         raise ValueError("Clang runtime lacks the compiler, linker or sysroot")
+    compiled_wrappers = {
+        "llvm/bin/clang++": {
+            "CLANG_VERSION": f'"{CLANG_TOOLCHAIN_VERSION}"',
+            "IS_CXX": "1",
+            "WITH_OHOS_TARGET": "0",
+        },
+        "llvm/bin/aarch64-unknown-linux-ohos-clang": {
+            "CLANG_VERSION": f'"{CLANG_TOOLCHAIN_VERSION}"',
+            "IS_CXX": "0",
+            "WITH_OHOS_TARGET": "1",
+        },
+        "llvm/bin/aarch64-unknown-linux-ohos-clang++": {
+            "CLANG_VERSION": f'"{CLANG_TOOLCHAIN_VERSION}"',
+            "IS_CXX": "1",
+            "WITH_OHOS_TARGET": "1",
+        },
+    }
     for filename, expected in files.items():
+        if filename in compiled_wrappers:
+            continue
         relative = PurePosixPath(filename)
         source = runtime / filename
         if relative.is_absolute() or ".." in relative.parts or not source.resolve().is_relative_to(runtime):
@@ -285,6 +751,9 @@ def stage_clang_toolchain_runtime(runtime: Path, stage: Path):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
         destination.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+    for wrapper_rel, defines in compiled_wrappers.items():
+        if wrapper_rel in files or wrapper_rel == "llvm/bin/clang++":
+            compile_elf_wrapper(sdk, CLANG_WRAPPER_C, stage / wrapper_rel, defines)
     for filename in binaries:
         with (stage / filename).open("rb") as source:
             header = source.read(20)
@@ -297,6 +766,70 @@ def stage_clang_toolchain_runtime(runtime: Path, stage: Path):
         links.append({"source": "/" + source, "target": command})
     configuration = {"type": "hnp-config", "name": "zed-clang-toolchain",
                      "version": CLANG_TOOLCHAIN_VERSION, "install": {"links": links}}
+    (stage / "hnp.json").write_text(json.dumps(configuration, indent=2) + "\n")
+
+
+def stage_go_toolchain_runtime(archive_path: Path, stage: Path):
+    with archive_path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != GO_ARCHIVE_SHA256:
+        raise ValueError(f"Unexpected Go archive SHA256: {digest}")
+
+    hardlinks = []
+    with tarfile.open(archive_path) as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or ".." in path.parts or path.parts[0] != "go":
+                raise ValueError(f"Invalid Go archive path: {member.name}")
+            if len(path.parts) == 1:
+                continue
+            relative = Path(*path.parts[1:])
+            if relative.parts[0] in ("test", "doc"):
+                continue
+            destination = stage / relative
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+                continue
+            if member.islnk():
+                link_path = PurePosixPath(member.linkname)
+                if link_path.is_absolute() or ".." in link_path.parts or link_path.parts[0] != "go":
+                    raise ValueError(f"Invalid Go hardlink target: {member.linkname}")
+                hardlinks.append((relative, Path(*link_path.parts[1:]), member.mode))
+                continue
+            if not member.isfile():
+                raise ValueError(f"Unexpected non-regular Go runtime file: {member.name}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source = archive.extractfile(member)
+            if source is None:
+                raise ValueError(f"Cannot read Go runtime file: {member.name}")
+            with source, destination.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            destination.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+    for relative, link_target, mode in hardlinks:
+        source_file = stage / link_target
+        destination_file = stage / relative
+        if not source_file.is_file():
+            raise ValueError(f"Missing Go hardlink source: {link_target}")
+        destination_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_file, destination_file)
+        destination_file.chmod(0o755 if mode & 0o111 else 0o644)
+
+    for binary in ("bin/go", "bin/gofmt"):
+        with (stage / binary).open("rb") as source:
+            header = source.read(20)
+        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
+            raise ValueError(f"Go runtime {binary} must be an ARM64 ELF executable")
+
+    configuration = {
+        "type": "hnp-config",
+        "name": "zed-go-toolchain",
+        "version": GO_TOOLCHAIN_VERSION,
+        "install": {"links": [
+            {"source": "/bin/go", "target": "go"},
+            {"source": "/bin/gofmt", "target": "gofmt"},
+        ]},
+    }
     (stage / "hnp.json").write_text(json.dumps(configuration, indent=2) + "\n")
 
 
@@ -343,9 +876,72 @@ def attach_runtime(hap: Path, package: Path, output: Path, package_name=PACKAGE_
             raise ValueError(f"HAP {package_name} payload verification failed")
 
 
+def prepare_hnp_permissions(package: Path, output: Path, sdk: Path):
+    with tempfile.TemporaryDirectory(prefix="zed-bin-permissions-", dir=output.parent) as directory:
+        temporary = Path(directory)
+        permissions = temporary / "permissions.json"
+        permissions.write_text(json.dumps({
+            "requestPermissions": [{"name": "ohos.permission.INHERIT_PARENT_PERMISSION"}],
+        }) + "\n")
+        executable = temporary / "executable"
+        count = 0
+        with zipfile.ZipFile(package) as source, zipfile.ZipFile(output, "w") as destination:
+            for entry in source.infolist():
+                data = source.read(entry)
+                # Shared libraries inherit the loading process's identity; only exec changes it.
+                if (entry.external_attr >> 16 & 0o111
+                        and data[:6] == b"\x7fELF\x02\x01"
+                        and data[18:20] == b"\xb7\x00"
+                        and int.from_bytes(data[16:18], "little") in (2, 3)
+                        and int.from_bytes(data[24:32], "little") != 0):
+                    executable.write_bytes(data)
+                    subprocess.run([
+                        str(sdk / "native/llvm/bin/llvm-objcopy"),
+                        "--remove-section=.permission",
+                        "--add-section", f".permission={permissions}", str(executable),
+                    ], check=True)
+                    data = executable.read_bytes()
+                    count += 1
+                destination.writestr(entry, data)
+        print(f"{package.name}: configured permission inheritance for {count} executables")
+
+
+def prepare_runtime_permissions(hap: Path, output: Path, sdk: Path):
+    if hap.resolve() == output.resolve():
+        raise ValueError("Output must differ from the input unsigned HAP")
+    with tempfile.TemporaryDirectory(prefix="zed-hnp-permissions-", dir=output.parent) as directory:
+        temporary = Path(directory)
+        with zipfile.ZipFile(hap) as source, zipfile.ZipFile(output, "w") as destination:
+            config = json.loads(source.read("module.json"))
+            packages = config["module"].get("hnpPackages", [])
+            package_paths = {f"hnp/arm64-v8a/{package['package']}" for package in packages}
+            missing = package_paths.difference(source.namelist())
+            if missing:
+                raise ValueError(f"Missing HNP payloads: {sorted(missing)}")
+            # API 26 resets kernel permissions at exec unless the binary declares its policy.
+            # Include reused HNPs: shells and launchers must retain grants before executing Node.
+            for package in packages:
+                package["independentSign"] = True
+            for entry in source.infolist():
+                if entry.filename in package_paths:
+                    package = temporary / Path(entry.filename).name
+                    prepared = temporary / "output.hnp"
+                    with source.open(entry) as source_file, package.open("wb") as package_file:
+                        shutil.copyfileobj(source_file, package_file)
+                    prepare_hnp_permissions(package, prepared, sdk)
+                    with prepared.open("rb") as package_file, destination.open(entry, "w") as output_file:
+                        shutil.copyfileobj(package_file, output_file)
+                elif entry.filename == "module.json":
+                    destination.writestr(entry, json.dumps(config).encode())
+                else:
+                    with source.open(entry) as source_file, destination.open(entry, "w") as output_file:
+                        shutil.copyfileobj(source_file, output_file)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True, help=f"Download {ARCHIVE_URL}")
+    parser.add_argument("--archive", type=Path, required=True,
+                        help=f"Local {ARCHIVE_NAME} with the OHOS libuv sandbox fix; see README.md")
     parser.add_argument("--sdk", type=Path, required=True, help="OpenHarmony SDK directory")
     parser.add_argument("--hap", type=Path, required=True, help="Unsigned ARM64 HAP from hvigor")
     parser.add_argument("--output", type=Path, required=True, help="New unsigned HAP with Node and sh")
@@ -359,6 +955,8 @@ def main():
                         help="Native Rust installation produced by build-rust-toolchain.py")
     parser.add_argument("--clang-toolchain-runtime", type=Path,
                         help="Native compiler installation produced by build-clang-toolchain.py")
+    parser.add_argument("--go-toolchain-archive", type=Path,
+                        help=f"Go {GO_TOOLCHAIN_VERSION} OpenHarmony ARM64 archive")
     args = parser.parse_args()
     if args.hap.resolve() == args.output.resolve():
         raise ValueError("Output must differ from the input unsigned HAP")
@@ -367,12 +965,17 @@ def main():
         staging_root = Path(directory)
         stage = staging_root / PACKAGE_NAME
         stage.mkdir()
-        stage_runtime(args.archive, stage)
+        stage_runtime(args.archive, stage, args.sdk)
+        node_executables = {
+            path.relative_to(staging_root).as_posix()
+            for path in stage.rglob("*")
+            if path.is_file() and path.stat().st_mode & 0o111
+        }
         subprocess.run([
             str(args.sdk / "toolchains/hnpcli"), "pack", "-i", str(stage), "-o", str(staging_root)
         ], check=True)
         package = staging_root / f"{PACKAGE_NAME}.hnp"
-        normalize_archive(package)
+        normalize_archive(package, node_executables)
         current_hap = staging_root / "node.hap"
         attach_runtime(args.hap, package, current_hap)
         for package_name, runtime, stage_function in (
@@ -383,7 +986,9 @@ def main():
              stage_package_version_server),
             ("zed-rust-analyzer", args.rust_analyzer_runtime, stage_rust_analyzer_runtime),
             ("zed-rust-toolchain", args.rust_toolchain_runtime, stage_rust_toolchain_runtime),
-            ("zed-clang-toolchain", args.clang_toolchain_runtime, stage_clang_toolchain_runtime),
+            ("zed-clang-toolchain", args.clang_toolchain_runtime,
+             lambda rt, st: stage_clang_toolchain_runtime(rt, st, args.sdk)),
+            ("zed-go-toolchain", args.go_toolchain_archive, stage_go_toolchain_runtime),
         ):
             if runtime is None:
                 continue
@@ -405,7 +1010,7 @@ def main():
             attach_runtime(current_hap, package, next_hap, package_name)
             current_hap.unlink()
             current_hap = next_hap
-        current_hap.replace(args.output)
+        prepare_runtime_permissions(current_hap, args.output, args.sdk)
     runtimes = f"Node {VERSION} and shell runtime {SHELL_VERSION}"
     if args.git_runtime:
         runtimes += f" and Git {GIT_VERSION}"
@@ -419,6 +1024,8 @@ def main():
         runtimes += f" and Rust tools {RUST_TOOLCHAIN_VERSION}"
     if args.clang_toolchain_runtime:
         runtimes += f" and Clang tools {CLANG_TOOLCHAIN_VERSION}"
+    if args.go_toolchain_archive:
+        runtimes += f" and Go tools {GO_TOOLCHAIN_VERSION}"
     print(f"{args.output}: {runtimes} HNP included; sign native code as required by the device")
 
 

@@ -79,6 +79,23 @@ enum LibcType {
 }
 
 impl RustLspAdapter {
+    #[cfg(any(target_env = "ohos", test))]
+    fn ohos_cargo_target_dir(download_dir: &Path, worktree_root: &Path) -> Result<PathBuf> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let storage_dir = download_dir
+            .parent()
+            .context("rust-analyzer download directory has no parent")?;
+        let mut worktree_hasher = DefaultHasher::new();
+        worktree_root.hash(&mut worktree_hasher);
+
+        // Binary updates remove other entries inside download_dir, so keep build outputs beside it.
+        Ok(storage_dir
+            .join("rust-analyzer-cargo")
+            .join(format!("{:016x}", worktree_hasher.finish())))
+    }
+
     fn convert_rust_analyzer_schema(raw_schema: &serde_json::Value) -> serde_json::Value {
         let Some(schema_array) = raw_schema.as_array() else {
             return raw_schema.clone();
@@ -307,6 +324,29 @@ impl ManifestProvider for CargoManifestProvider {
 impl LspAdapter for RustLspAdapter {
     fn name(&self) -> LanguageServerName {
         SERVER_NAME
+    }
+
+    #[cfg(target_env = "ohos")]
+    async fn initialization_options(
+        self: Arc<Self>,
+        delegate: &Arc<dyn LspAdapterDelegate>,
+        _: &mut AsyncApp,
+    ) -> Result<Option<serde_json::Value>> {
+        if delegate.shell_env().await.contains_key("CARGO_TARGET_DIR") {
+            return Ok(None);
+        }
+
+        let download_dir = delegate
+            .language_server_download_dir(&SERVER_NAME)
+            .await
+            .context("Rust analysis requires a private language-server storage directory")?;
+        let target_dir = Self::ohos_cargo_target_dir(&download_dir, delegate.worktree_root_path())?;
+        fs::create_dir_all(&target_dir)
+            .await
+            .with_context(|| format!("creating Rust analysis cache {}", target_dir.display()))?;
+
+        // ShareFS grants access to source files but can reject Cargo's generated output files.
+        Ok(Some(json!({ "cargo": { "targetDir": target_dir } })))
     }
 
     fn disk_based_diagnostic_sources(&self) -> Vec<String> {
@@ -814,6 +854,10 @@ impl LspInstaller for RustLspAdapter {
         pre_release: bool,
         _: &mut AsyncApp,
     ) -> Result<GitHubLspBinaryVersion> {
+        anyhow::ensure!(
+            !cfg!(target_env = "ohos"),
+            "Rust-analyzer's downloadable Linux binaries cannot run on OpenHarmony. Use the packaged rust-analyzer with lsp.rust-analyzer.binary.ignore_system_version set to false, or set lsp.rust-analyzer.binary.path to an OHOS build."
+        );
         let release = latest_github_release(
             "rust-lang/rust-analyzer",
             true,
@@ -1502,6 +1546,53 @@ mod tests {
     use settings::SettingsStore;
     use theme::SyntaxTheme;
     use util::{path, paths::SanitizedPath};
+
+    #[test]
+    fn test_ohos_cargo_cache_is_private_and_worktree_specific() -> Result<()> {
+        let download_dir = Path::new(path!("/private/languages/rust-analyzer"));
+        let first_root = Path::new(path!("/shared/first"));
+        let first = RustLspAdapter::ohos_cargo_target_dir(download_dir, first_root)?;
+        let second = RustLspAdapter::ohos_cargo_target_dir(
+            download_dir,
+            Path::new(path!("/shared/second")),
+        )?;
+
+        assert!(first.starts_with(path!("/private/languages/rust-analyzer-cargo")));
+        assert!(!first.starts_with(download_dir));
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            RustLspAdapter::ohos_cargo_target_dir(download_dir, first_root)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_ohos_cargo_cache_preserves_initialization_overrides() {
+        for target_dir in [
+            json!("custom-target"),
+            json!(true),
+            json!(false),
+            json!(null),
+        ] {
+            let mut options = json!({ "cargo": { "targetDir": "/private/default-target" } });
+            merge_json_value_into(
+                json!({ "cargo": { "targetDir": target_dir } }),
+                &mut options,
+            );
+            assert_eq!(options.pointer("/cargo/targetDir"), Some(&target_dir));
+        }
+
+        let mut options = json!({ "cargo": { "targetDir": "/private/default-target" } });
+        merge_json_value_into(
+            json!({ "cargo": { "extraArgs": ["--offline"] } }),
+            &mut options,
+        );
+        assert_eq!(
+            options,
+            json!({ "cargo": { "targetDir": "/private/default-target", "extraArgs": ["--offline"] } })
+        );
+    }
 
     #[gpui::test]
     async fn test_process_rust_diagnostics() {

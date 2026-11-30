@@ -626,7 +626,9 @@ impl Transport for TcpTransport {
     }
 
     fn kill(&mut self) {
-        if let Some(process) = &mut *self.process.lock() {
+        // Finished sessions retain their transport for logs. Drop the child now
+        // so async-process can reap it without waiting for the session UI to close.
+        if let Some(mut process) = self.process.lock().take() {
             process.kill().log_err();
         }
     }
@@ -664,19 +666,22 @@ impl Transport for TcpTransport {
                                 return Ok((Box::new(write) as _, Box::new(read) as _))
                             },
                             Err(_) => {
-                                let has_process = process.lock().is_some();
-                                if has_process {
-                                    let status = process.lock().as_mut().unwrap().try_status();
-                                    if let Ok(Some(_)) = status {
-                                        let child = process.lock().take().unwrap();
-                                        let output = child.output().await?;
-                                        let output = if output.stderr.is_empty() {
-                                            String::from_utf8_lossy(&output.stdout).to_string()
-                                        } else {
-                                            String::from_utf8_lossy(&output.stderr).to_string()
-                                        };
-                                        anyhow::bail!("{output}\nerror: process exited before debugger attached.");
-                                    }
+                                let exited_process = {
+                                    let mut process = process.lock();
+                                    let exited = match process.as_mut() {
+                                        Some(child) => child.try_status()?.is_some(),
+                                        None => false,
+                                    };
+                                    if exited { process.take() } else { None }
+                                };
+                                if let Some(child) = exited_process {
+                                    let output = child.output().await?;
+                                    let output = if output.stderr.is_empty() {
+                                        String::from_utf8_lossy(&output.stdout).to_string()
+                                    } else {
+                                        String::from_utf8_lossy(&output.stderr).to_string()
+                                    };
+                                    anyhow::bail!("{output}\nerror: process exited before debugger attached.");
                                 }
 
                                 executor.timer(Duration::from_millis(100)).await;
@@ -691,14 +696,12 @@ impl Transport for TcpTransport {
 
 impl Drop for TcpTransport {
     fn drop(&mut self) {
-        if let Some(mut p) = self.process.lock().take() {
-            p.kill().log_err();
-        }
+        self.kill();
     }
 }
 
 pub struct StdioTransport {
-    process: Mutex<Child>,
+    process: Mutex<Option<Child>>,
     _stderr_task: Option<Task<()>>,
 }
 
@@ -733,7 +736,7 @@ impl StdioTransport {
             ))
         });
 
-        let process = Mutex::new(process);
+        let process = Mutex::new(Some(process));
 
         Ok(Self {
             process,
@@ -748,7 +751,9 @@ impl Transport for StdioTransport {
     }
 
     fn kill(&mut self) {
-        self.process.lock().kill().log_err();
+        if let Some(mut process) = self.process.lock().take() {
+            process.kill().log_err();
+        }
     }
 
     fn connect(
@@ -761,6 +766,7 @@ impl Transport for StdioTransport {
     > {
         let result = util::maybe!({
             let mut process = self.process.lock();
+            let process = process.as_mut().context("Debug adapter was stopped")?;
             Ok((
                 Box::new(process.stdin.take().context("Cannot reconnect")?) as _,
                 Box::new(process.stdout.take().context("Cannot reconnect")?) as _,
@@ -776,7 +782,7 @@ impl Transport for StdioTransport {
 
 impl Drop for StdioTransport {
     fn drop(&mut self) {
-        self.process.lock().kill().log_err();
+        self.kill();
     }
 }
 
@@ -1074,6 +1080,65 @@ impl Transport for FakeTransport {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    fn adapter_process() -> Result<Child> {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("60");
+        Child::spawn(command, Stdio::piped(), Stdio::piped(), Stdio::null())
+    }
+
+    #[cfg(unix)]
+    fn assert_adapter_reaped(mut transport: impl Transport, process_id: u32) -> Result<()> {
+        transport.kill();
+        transport.kill();
+        // The OS process and async-process reaper run outside GPUI's test scheduler.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::process::Command::new("kill")
+            .args(["-0", &process_id.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+        {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "adapter {process_id} was not reaped while its transport remained alive"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(transport.has_adapter_logs());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_killed_tcp_adapter_is_reaped() -> Result<()> {
+        let process = adapter_process()?;
+        let process_id = process.id();
+        let transport = TcpTransport {
+            executor: BackgroundExecutor::new(Arc::new(gpui::TestDispatcher::new(0))),
+            port: 0,
+            host: std::net::Ipv4Addr::LOCALHOST.into(),
+            process: Arc::new(Mutex::new(Some(process))),
+            timeout: 100,
+            _stdout_task: None,
+            _stderr_task: None,
+        };
+        assert_adapter_reaped(transport, process_id)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_killed_stdio_adapter_is_reaped() -> Result<()> {
+        let process = adapter_process()?;
+        let process_id = process.id();
+        let transport = StdioTransport {
+            process: Mutex::new(Some(process)),
+            _stderr_task: None,
+        };
+        assert_adapter_reaped(transport, process_id)
+    }
 
     #[test]
     fn test_interpolate_message() {

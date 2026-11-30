@@ -828,7 +828,7 @@ impl LspAdapter for TypeScriptLspAdapter {
         _: &mut AsyncApp,
     ) -> Result<Option<serde_json::Value>> {
         let tsdk_path = self.tsdk_path(adapter).await;
-        Ok(Some(json!({
+        let options = json!({
             "provideFormatter": true,
             "hostInfo": "zed",
             "tsserver": {
@@ -844,7 +844,16 @@ impl LspAdapter for TypeScriptLspAdapter {
                 "includeInlayFunctionLikeReturnTypeHints": true,
                 "includeInlayEnumMemberValueHints": true,
             }
-        })))
+        });
+        #[cfg(target_env = "ohos")]
+        let mut options = options;
+        #[cfg(target_env = "ohos")]
+        if let Some(object) = options.as_object_mut() {
+            // TypeScript's automatic typings installer rejects `process.platform === "openharmony"`
+            // when computing its global cache location.
+            object.insert("disableAutomaticTypeAcquisition".into(), Value::Bool(true));
+        }
+        Ok(Some(options))
     }
 
     async fn workspace_configuration(

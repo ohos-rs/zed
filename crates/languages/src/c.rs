@@ -160,6 +160,10 @@ impl LspInstaller for CLspAdapter {
 }
 
 fn ensure_arch_compatibility() -> Result<()> {
+    anyhow::ensure!(
+        !cfg!(target_env = "ohos"),
+        "Clangd's downloadable Linux binaries cannot run on OpenHarmony. Use the packaged clangd with lsp.clangd.binary.ignore_system_version set to false, or set lsp.clangd.binary.path to an OHOS build."
+    );
     let arch = consts::ARCH;
     if consts::OS == "linux" && !["x86_64", "x86"].contains(&arch) {
         anyhow::bail!(

@@ -30,6 +30,8 @@ COMMANDS = {
     "clang++": "llvm/bin/aarch64-unknown-linux-ohos-clang++",
     "aarch64-linux-ohos-clang++": "llvm/bin/aarch64-unknown-linux-ohos-clang++",
     "aarch64-unknown-linux-ohos-clang++": "llvm/bin/aarch64-unknown-linux-ohos-clang++",
+    "clangd": "llvm/bin/clangd",
+    "clang-format": "llvm/bin/clang-format",
     "ld.lld": "llvm/bin/ld.lld",
     "llvm-ar": "llvm/bin/llvm-ar",
     "llvm-ranlib": "llvm/bin/llvm-ar",
@@ -92,6 +94,8 @@ def main():
         for source, target in (
             ("bin/clang-15", "llvm/bin/clang"),
             ("bin/clang-15", "llvm/bin/clang++"),
+            ("bin/clangd", "llvm/bin/clangd"),
+            ("bin/clang-format", "llvm/bin/clang-format"),
             ("bin/lld", "llvm/bin/ld.lld"),
             ("bin/llvm-ar", "llvm/bin/llvm-ar"),
             ("bin/aarch64-unknown-linux-ohos-clang", "llvm/bin/aarch64-unknown-linux-ohos-clang"),
