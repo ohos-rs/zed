@@ -542,7 +542,13 @@ fn main() {
                         background_executor1.spawn(task).detach();
                     }
                 },
-                |pid| paths::temp_dir().join(format!("zed-crash-handler-{pid}")),
+                |pid| {
+                    #[cfg(target_env = "ohos")]
+                    let directory = paths::logs_dir().join("rust-panics");
+                    #[cfg(not(target_env = "ohos"))]
+                    let directory = paths::temp_dir().clone();
+                    directory.join(format!("zed-crash-handler-{pid}"))
+                },
                 move |duration| background_executor.timer(duration),
             )),
         )

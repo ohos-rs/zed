@@ -1,10 +1,10 @@
 use std::{
     env,
-    num::NonZero,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
+#[cfg(not(target_env = "ohos"))]
+use std::{num::NonZero, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 #[cfg(target_env = "ohos")]
@@ -13,27 +13,100 @@ use audio::DeviceId;
 use cpal::DeviceId;
 #[cfg(not(target_env = "ohos"))]
 use cpal::traits::{DeviceTrait, StreamTrait};
+#[cfg(target_env = "ohos")]
+use rodio::{Source as _, buffer::SamplesBuffer};
 #[cfg(not(target_env = "ohos"))]
 use rodio::{buffer::SamplesBuffer, conversions::SampleTypeConverter};
+#[cfg(not(target_env = "ohos"))]
 use util::ResultExt;
 
 #[cfg(target_env = "ohos")]
 pub struct CaptureInput {
     pub name: String,
     pub input_device: Option<DeviceId>,
+    channels: rodio::ChannelCount,
+    sample_rate: rodio::SampleRate,
+    samples: Arc<Mutex<Vec<f32>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    reader_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(target_env = "ohos")]
 impl CaptureInput {
     pub fn start(input_device: Option<DeviceId>) -> anyhow::Result<Self> {
+        let mut stream = audio::open_input_stream(input_device.clone())?;
+        let channels = stream.channels();
+        let sample_rate = stream.sample_rate();
+        let name = input_device
+            .as_ref()
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "OHOS".to_string());
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_samples = samples.clone();
+        let thread_stop = stop.clone();
+        let reader_thread = std::thread::Builder::new()
+            .name("OhosAudioRecord".into())
+            .spawn(move || {
+                while !thread_stop.load(std::sync::atomic::Ordering::Acquire) {
+                    let Some(sample) = stream.next() else {
+                        break;
+                    };
+                    if let Ok(mut guard) = thread_samples.lock() {
+                        guard.push(sample);
+                    }
+                }
+            })
+            .context("Failed to spawn OHOS audio recording thread")?;
         Ok(Self {
-            name: "OHOS".to_string(),
+            name,
             input_device,
+            channels,
+            sample_rate,
+            samples,
+            stop,
+            reader_thread: Some(reader_thread),
         })
     }
 
-    pub fn finish(self) -> Result<PathBuf> {
-        Err(anyhow::anyhow!("audio capture is not available on OHOS yet"))
+    pub fn finish(mut self) -> Result<PathBuf> {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+        let samples = std::mem::take(
+            &mut *self
+                .samples
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Audio recording buffer lock poisoned"))?,
+        );
+        let safe_name: String = self
+            .name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = env::temp_dir().join(format!("test_recording_{safe_name}.wav"));
+        let mut buffer = SamplesBuffer::new(self.channels, self.sample_rate, samples);
+        rodio::wav_to_file(&mut buffer, &path)
+            .map_err(|error| anyhow::anyhow!("Failed to write wav file: {error}"))?;
+        log::info!("Test recording written to: {}", path.display());
+        Ok(path)
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl Drop for CaptureInput {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 

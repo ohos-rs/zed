@@ -1,7 +1,6 @@
+#[cfg(not(target_env = "ohos"))]
 use anyhow::Context as _;
 use collections::HashMap;
-#[cfg(target_env = "ohos")]
-use audio::DeviceId;
 #[cfg(not(target_env = "ohos"))]
 use cpal::DeviceId;
 

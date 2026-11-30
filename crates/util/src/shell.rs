@@ -117,6 +117,10 @@ pub fn configure_ohos_command(command: &mut std::process::Command) {
     let mut paths: Vec<_> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
+    let hnp_bin = std::path::PathBuf::from("/data/service/hnp/bin");
+    if hnp_bin.is_dir() && !paths.contains(&hnp_bin) {
+        paths.insert(0, hnp_bin);
+    }
     for directory in ["/system/bin", "/vendor/bin"] {
         let directory = std::path::PathBuf::from(directory);
         if !paths.contains(&directory) {
@@ -129,13 +133,33 @@ pub fn configure_ohos_command(command: &mut std::process::Command) {
         }
         Err(error) => {
             log::warn!("Invalid inherited OHOS PATH: {error}");
-            command.env("PATH", "/system/bin:/vendor/bin");
+            let fallback_path = if std::path::Path::new("/data/service/hnp/bin").is_dir() {
+                "/data/service/hnp/bin:/system/bin:/vendor/bin"
+            } else {
+                "/system/bin:/vendor/bin"
+            };
+            command.env("PATH", fallback_path);
         }
     }
     command
         .current_dir(home)
         .env("HOME", home)
         .env("SHELL", get_system_shell());
+    if std::env::var_os("TMPDIR").is_none() {
+        let tmp_dir = home.join(".cache").join("tmp");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        command.env("TMPDIR", tmp_dir);
+    }
+    if std::env::var_os("SSL_CERT_FILE").is_none()
+        && std::path::Path::new("/etc/ssl/certs/cacert.pem").is_file()
+    {
+        command.env("SSL_CERT_FILE", "/etc/ssl/certs/cacert.pem");
+    }
+    if std::env::var_os("SSL_CERT_DIR").is_none()
+        && std::path::Path::new("/etc/security/certificates").is_dir()
+    {
+        command.env("SSL_CERT_DIR", "/etc/security/certificates");
+    }
     if std::env::var_os("USER").is_none() {
         command.env("USER", format!("app_{}", unsafe { libc::getuid() }));
     }

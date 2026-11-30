@@ -317,6 +317,7 @@ pub struct MultiWorkspace {
     sidebar_open: bool,
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
+    closing: bool,
     _serialize_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     previous_focus_handle: Option<FocusHandle>,
@@ -378,6 +379,7 @@ impl MultiWorkspace {
             sidebar_open: false,
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
+            closing: false,
             _serialize_task: None,
             _subscriptions: vec![release_subscription, settings_subscription],
             previous_focus_handle: None,
@@ -553,27 +555,38 @@ impl MultiWorkspace {
     }
 
     pub fn close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         let Some(window_handle) = window.window_handle().downcast::<Self>() else {
             log::error!("cannot close a window whose root is not a MultiWorkspace");
             return;
         };
-        cx.spawn(async move |_, cx| {
-            if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
-                .await
-                .context("preparing the window to close")?
-            {
-                return anyhow::Ok(());
+        self.closing = true;
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
+                    .await
+                    .context("preparing the window to close")?
+                {
+                    return anyhow::Ok(());
+                }
+
+                crate::flush_windows_serialization(&[window_handle], cx).await;
+
+                window_handle
+                    .update(cx, |_, window, _cx| {
+                        window.remove_window();
+                    })
+                    .context("removing the closed window")?;
+
+                anyhow::Ok(())
             }
-
-            crate::flush_windows_serialization(&[window_handle], cx).await;
-
-            window_handle
-                .update(cx, |_, window, _cx| {
-                    window.remove_window();
-                })
-                .context("removing the closed window")?;
-
-            anyhow::Ok(())
+            .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, _cx| this.closing = false);
+            }
+            result
         })
         .detach_and_log_err(cx);
     }

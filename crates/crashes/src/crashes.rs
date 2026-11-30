@@ -7,16 +7,29 @@ mod ohos {
     use serde::{Deserialize, Serialize};
     use std::{
         collections::BTreeMap,
-        panic::Location,
+        env, fs,
+        panic::{self, Location},
         path::{Path, PathBuf},
         pin::Pin,
-        sync::Arc,
+        process,
+        sync::{Arc, Mutex},
         time::Duration,
     };
     use system_specs::GpuSpecs;
 
     #[derive(Debug, Default)]
-    pub struct Client;
+    struct CrashState {
+        init: Option<InitCrashHandler>,
+        active_gpu: Option<GpuSpecs>,
+        tags: BTreeMap<String, String>,
+        report_dir: Option<PathBuf>,
+        shutdown: bool,
+    }
+
+    #[derive(Debug, Default)]
+    pub struct Client {
+        state: Mutex<CrashState>,
+    }
 
     #[derive(Debug, Deserialize, Serialize, Clone)]
     pub struct CrashInfo {
@@ -60,7 +73,13 @@ mod ohos {
 
     pub const SENTRY_USER_ID: &str = "sentry[user][id]";
 
-    pub fn force_backtrace() {}
+    pub fn force_backtrace() {
+        let old_hook = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            unsafe { env::set_var("RUST_BACKTRACE", "1") };
+            old_hook(info);
+        }));
+    }
 
     pub fn init<F, S, C, P>(
         crash_init: InitCrashHandler,
@@ -74,32 +93,128 @@ mod ohos {
         S: FnOnce(Pin<Box<dyn Future<Output = ()> + Send + 'static>>),
         P: FnOnce(u32) -> PathBuf,
     {
-        let _ = (crash_init, spawn, socket_path, wait_timer);
-        async { Arc::new(Client) }
+        let _ = (spawn, wait_timer);
+        let report_dir = socket_path(process::id())
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(env::temp_dir);
+        async move {
+            let client = Arc::new(Client {
+                state: Mutex::new(CrashState {
+                    init: Some(crash_init),
+                    active_gpu: None,
+                    tags: BTreeMap::new(),
+                    report_dir: Some(report_dir),
+                    shutdown: false,
+                }),
+            });
+            let old_hook = panic::take_hook();
+            let hook_client = client.clone();
+            panic::set_hook(Box::new(move |info| {
+                unsafe { env::set_var("RUST_BACKTRACE", "1") };
+                old_hook(info);
+                let message = info
+                    .payload()
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("Box<Any>");
+                panic_hook(hook_client.clone(), message, info.location());
+            }));
+            log::info!("OHOS in-process crash handler initialized");
+            client
+        }
     }
 
-    pub fn set_gpu_info(_crash_client: &Arc<Client>, _specs: GpuSpecs) {}
+    pub fn set_gpu_info(crash_client: &Arc<Client>, specs: GpuSpecs) {
+        if let Ok(mut state) = crash_client.state.lock() {
+            state.active_gpu = Some(specs);
+        }
+    }
 
-    pub fn set_user_info(_crash_client: &Arc<Client>, _info: UserInfo) {}
+    pub fn set_user_info(crash_client: &Arc<Client>, info: UserInfo) {
+        set_tags(
+            crash_client,
+            [
+                (SENTRY_USER_ID, info.metrics_id),
+                (
+                    "sentry[user][is_staff]",
+                    info.is_staff.map(|is_staff| is_staff.to_string()),
+                ),
+            ],
+        );
+    }
 
-    pub fn set_tag(_crash_client: &Arc<Client>, _key: impl Into<String>, _value: Option<String>) {}
+    pub fn set_tag(crash_client: &Arc<Client>, key: impl Into<String>, value: Option<String>) {
+        set_tags(crash_client, [(key, value)]);
+    }
 
     pub fn set_tags<K>(
-        _crash_client: &Arc<Client>,
-        _tags: impl IntoIterator<Item = (K, Option<String>)>,
+        crash_client: &Arc<Client>,
+        tags: impl IntoIterator<Item = (K, Option<String>)>,
     ) where
         K: Into<String>,
     {
+        let Ok(mut state) = crash_client.state.lock() else {
+            return;
+        };
+        for (key, value) in tags {
+            let key = key.into();
+            if let Some(value) = value {
+                state.tags.insert(key, value);
+            } else {
+                state.tags.remove(&key);
+            }
+        }
     }
 
-    pub fn shutdown_crash_handler(_crash_client: &Arc<Client>) {}
+    pub fn shutdown_crash_handler(crash_client: &Arc<Client>) {
+        if let Ok(mut state) = crash_client.state.lock() {
+            state.shutdown = true;
+        }
+    }
 
-    pub fn panic_hook(_crash_client: Arc<Client>, _message: &str, _location: Option<&Location>) {
-        std::process::abort();
+    pub fn panic_hook(crash_client: Arc<Client>, message: &str, location: Option<&Location>) {
+        let span = location
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown".to_owned());
+        log::error!("Thread panicked at {span}: {message}");
+        // A panic can occur while updating crash metadata. Never wait for that
+        // same lock in the panic hook; the OS will still record the native fault.
+        if let Ok(state) = crash_client.state.try_lock()
+            && !state.shutdown
+            && let Some(init) = state.init.clone()
+        {
+            let crash_info = CrashInfo {
+                init,
+                panic: Some(CrashPanic {
+                    message: message.to_owned(),
+                    span,
+                }),
+                minidump_error: Some("minidump sidecar unavailable on OHOS".to_owned()),
+                abort_message: None,
+                gpus: Vec::new(),
+                active_gpu: state.active_gpu.clone(),
+                tags: state.tags.clone(),
+            };
+            if let Some(dir) = state.report_dir.as_ref() {
+                let result = (|| -> std::io::Result<()> {
+                    fs::create_dir_all(dir)?;
+                    let path = dir.join(format!("{}.json", crash_info.init.session_id));
+                    let file = fs::File::create(path)?;
+                    serde_json::to_writer_pretty(&file, &crash_info)?;
+                    file.sync_all()
+                })();
+                if let Err(error) = result {
+                    eprintln!("Failed to save OHOS panic report: {error}");
+                }
+            }
+        }
+        process::abort();
     }
 
     pub fn crash_server(_socket: &Path, _logs_dir: PathBuf) {
-        log::info!("Crash handler is not available on OHOS");
+        log::info!("Crash handler sidecar is handled in-process on OHOS");
     }
 }
 

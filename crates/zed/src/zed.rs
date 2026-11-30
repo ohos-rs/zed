@@ -1384,7 +1384,7 @@ fn register_actions(
             }
         });
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_env = "ohos")))]
     workspace.register_action(install_cli);
 
     if workspace.project().read(cx).is_via_remote_server() {
@@ -1746,7 +1746,7 @@ fn open_about_window(cx: &mut App) {
     .log_err();
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_env = "ohos")))]
 fn install_cli(
     _: &mut Workspace,
     _: &install_cli::InstallCliBinary,

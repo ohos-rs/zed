@@ -3829,18 +3829,22 @@ impl Workspace {
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
             // we don't orphan the buffers.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
-                || this
-                    .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
-                    })
-                    .unwrap_or(false);
+            // OHOS task-center dismissal also arrives as CloseWindow. Require a save
+            // decision there even when the session database can preserve the buffers.
+            let allow_hot_exit_serialization = !(cfg!(target_env = "ohos")
+                && close_intent == CloseIntent::CloseWindow)
+                && (close_intent == CloseIntent::Quit
+                    || save_last_workspace
+                    || this
+                        .read_with(cx, |workspace, cx| {
+                            workspace
+                                .project
+                                .read(cx)
+                                .visible_worktrees(cx)
+                                .next()
+                                .is_some()
+                        })
+                        .unwrap_or(false));
             let save_result = this
                 .update_in(cx, |this, window, cx| {
                     this.save_all_internal(
@@ -13676,7 +13680,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_close_window_with_worktrees_hot_exits(cx: &mut TestAppContext) {
+    async fn test_close_window_with_serializable_items(cx: &mut TestAppContext) {
         init_test(cx);
 
         // Register TestItem as a serializable item
@@ -13691,7 +13695,6 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
-        // When there are dirty untitled items, but they can serialize, then there is no prompt.
         let item1 = cx.new(|cx| {
             TestItem::new(cx)
                 .with_dirty(true)
@@ -13710,7 +13713,13 @@ mod tests {
         let task = workspace.update_in(cx, |w, window, cx| {
             w.prepare_to_close(CloseIntent::CloseWindow, window, cx)
         });
-        assert!(task.await.unwrap());
+        if cfg!(target_env = "ohos") {
+            cx.executor().run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer("Discard all");
+            cx.executor().run_until_parked();
+        }
+        assert!(task.await.expect("prepare window close"));
     }
 
     // See https://github.com/zed-industries/zed/issues/55726.
@@ -13757,14 +13766,9 @@ mod tests {
         assert!(task.await.unwrap());
     }
 
-    #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_cancelled_close_window_resets_removing(cx: &mut TestAppContext) {
         init_test(cx);
-
-        cx.update(|cx| {
-            register_serializable_item::<TestItem>(cx);
-        });
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, None, cx).await;
@@ -13772,11 +13776,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let item = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_serialize(|| Some(Task::ready(Ok(()))))
-        });
+        let item = cx.new(|cx| TestItem::new(cx).with_dirty(true));
         workspace.update_in(cx, |w, window, cx| {
             w.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
         });
@@ -13801,6 +13801,10 @@ mod tests {
         assert!(!workspace.read_with(cx, |workspace, _| workspace.removing));
         let remaining_windows = cx.update(|_window, cx| cx.windows().len());
         assert_eq!(remaining_windows, 1);
+        cx.update(|window, cx| {
+            assert!(item.read(cx).focus_handle(cx).is_focused(window));
+            assert!(item.read(cx).is_dirty(cx));
+        });
 
         multi_workspace.update_in(cx, |mw, window, cx| {
             mw.close_window(&CloseWindow, window, cx);
@@ -13846,6 +13850,13 @@ mod tests {
         assert!(!workspace.read_with(cx, |workspace, _| workspace.removing));
         let remaining_windows = cx.update(|_window, cx| cx.windows().len());
         assert_eq!(remaining_windows, 1);
+        multi_workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_window(&CloseWindow, window, cx);
+        });
+        cx.executor().run_until_parked();
+        assert!(cx.has_pending_prompt(), "a failed close must be retryable");
+        cx.simulate_prompt_answer("Cancel");
+        cx.executor().run_until_parked();
     }
 
     #[gpui::test]
