@@ -14,6 +14,8 @@
         "usedScene": { "abilities": ["EntryAbility", "WorkspaceAbility"], "when": "inuse" }
       },
       { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY" },
+      { "name": "ohos.permission.ALLOW_EXTERNAL_NATIVE_CODE" },
       { "name": "ohos.permission.PREPARE_APP_TERMINATE" },
       { "name": "ohos.permission.FILE_ACCESS_PERSIST" },
       {

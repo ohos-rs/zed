@@ -12,6 +12,7 @@
     "@ohos-rs/ability-plugin-window": "file:../../../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/plugins/window",
     "@ohos-rs/ability-plugin-notification": "file:../../../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/plugins/notification",
     "@ohos-rs/ability-plugin-system-state": "file:../../../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/plugins/system-state",
+    "@ohos-rs/ability-plugin-updater": "file:../../../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/plugins/updater",
     "libzed.so": "file:./src/main/ets/types/libzed"
   }
 }

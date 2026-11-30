@@ -1,6 +1,7 @@
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_permission::{PermissionBridgePlugin, PermissionExt};
+use openharmony_ability_plugin_updater::{Updater, UpdaterBridgePlugin};
 use std::ffi::{CString, c_char};
 
 struct ZedHiLog;
@@ -75,6 +76,23 @@ fn openharmony_app(app: OpenHarmonyApp) {
     if let Err(error) = app.register_plugin(PermissionBridgePlugin) {
         log::error!("Failed to register the OpenHarmony permission bridge: {error}");
         return;
+    }
+    if let Err(error) = app.register_plugin(UpdaterBridgePlugin) {
+        log::warn!("Failed to register the OpenHarmony updater bridge: {error}");
+    } else {
+        let app = app.clone();
+        auto_update::set_platform_update_checker(move || {
+            let app = app.clone();
+            Box::pin(async move {
+                let updater = Updater::new(&app)?;
+                if updater.check().await?.is_some() {
+                    updater.download_and_install().await?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            })
+        });
     }
     audio::set_input_permission_handler({
         let app = app.clone();

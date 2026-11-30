@@ -9,6 +9,33 @@ export interface PermissionResponsePayload {
   codes: Array<number>
 }
 
+/** Empty request marker for the `check` action. */
+export interface UpdaterCheckRequest {
+
+}
+
+/**
+  * Response carrying the AppGallery update probe result. The `update_available`
+  * flag lets the Rust facade decide whether to surface a `CheckResult`.
+  */
+export interface UpdaterCheckResponse {
+  updateAvailable: boolean
+  currentVersion: string
+  /** `None` when the device API level is below 20 (`versionName` unavailable). */
+  version?: string
+  body?: string
+  date?: string
+}
+
+/** Empty request marker for the `downloadAndInstall` action. */
+export interface UpdaterDownloadAndInstallRequest {
+
+}
+
+export interface UpdaterDownloadAndInstallResponse {
+  accepted: boolean
+}
+
 export declare function disposeAllRenders(): void
 
 /**

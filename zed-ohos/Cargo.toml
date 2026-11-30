@@ -14,15 +14,17 @@ test = false
 [dependencies]
 anyhow = "1"
 audio = { path = "../crates/audio" }
+auto_update = { path = "../crates/auto_update" }
 futures = "0.3"
 gpui-ohos = { path = "../vendor/gpui-ohos", default-features = false, features = ["gles", "api-26"] }
 log = "0.4"
 napi-derive-ohos = "=1.2.0"
 napi-ohos = "=1.2.0"
 ohos-hilog-binding = { version = "*", features = ["log"] }
-openharmony-ability = { version = "=1.0.0-beta.3", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/ability" }
-openharmony-ability-derive = { version = "=1.0.0-beta.3", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/derive" }
-openharmony-ability-plugin-permission = { version = "=1.0.0-beta.3", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/plugin-permission" }
+openharmony-ability = { version = "=1.0.0-beta.4", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/ability" }
+openharmony-ability-derive = { version = "=1.0.0-beta.4", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/derive" }
+openharmony-ability-plugin-permission = { version = "=1.0.0-beta.4", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/plugin-permission" }
+openharmony-ability-plugin-updater = { version = "=1.0.0-beta.4", path = "../vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/plugin-updater" }
 zed_core = { package = "zed", path = "../crates/zed" }
 
 [build-dependencies]
@@ -40,7 +42,7 @@ codegen-units = 1
 [profile.release.package]
 zed = { codegen-units = 16 }
 
-[patch."https://github.com/ohos-rs/zed"]
+[patch."https://github.com/zed-industries/zed"]
 gpui = { path = "../crates/gpui" }
 
 [patch."https://github.com/harmony-contrib/openharmony-ability.git"]
@@ -60,7 +62,7 @@ cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar
 # constants type-incompatible with `tree_sitter::Language`.
-tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "43623ec9bf0eaaf7113285c46e8a09018f181b18" }
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
 async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
 async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
 windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }

@@ -6,10 +6,25 @@ import { MenuPlugin } from "@ohos-rs/ability-plugin-menu";
 import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
 import { PermissionPlugin } from "@ohos-rs/ability-plugin-permission";
 import { SystemStatePlugin } from "@ohos-rs/ability-plugin-system-state";
+import { UpdaterPlugin } from "@ohos-rs/ability-plugin-updater";
 import { UrlPlugin } from "@ohos-rs/ability-plugin-url";
 import { WindowPlugin } from "@ohos-rs/ability-plugin-window";
+import { AbilityConstant, Want } from "@kit.AbilityKit";
+import { NativeDiagnostics } from "./NativeDiagnostics";
 
 export default class EntryAbility extends NativeAbility {
+  private nativeDiagnostics: NativeDiagnostics = new NativeDiagnostics();
+
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.nativeDiagnostics.start(this.context.filesDir);
+    super.onCreate(want, launchParam);
+  }
+
+  onDestroy(): Promise<void> {
+    this.nativeDiagnostics.stop();
+    return super.onDestroy();
+  }
+
   public moduleName: string = "zed";
   public defaultPage: boolean = true;
   public loadMode: "sync" | "async" = "async";
@@ -23,6 +38,7 @@ export default class EntryAbility extends NativeAbility {
     new LazyPlugin(() => new NotificationPlugin({ scheme: "gpui-notification" })),
     new LazyPlugin(() => new PermissionPlugin()),
     new LazyPlugin(() => new SystemStatePlugin()),
+    new LazyPlugin(() => new UpdaterPlugin()),
     new LazyPlugin(() => new UrlPlugin()),
     new LazyPlugin(() => new WindowPlugin()),
   ];

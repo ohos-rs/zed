@@ -15,10 +15,11 @@ Initialize the single runtime source tree from the repository root:
 git submodule update --init --recursive
 ```
 
-The local runtime integration uses GPUI OHOS PR #7 at
-`bccbfe75dd578f8c6685ea77e75ccb70d85eb952` with Ability PR #109 at
-`b22ac744017d86cb6e7acddfc0f230126c536bff`. That runtime pins native bindings
-`43aec6c125503a47f7e875c793aaf2462e91ad19`.
+The current integration merges Zed upstream `main` at
+`37faef81f74fc1bb08be9939c4cffc8ede6ced2f` and uses GPUI OHOS `main` at
+`46ebefc95115a16fb618315431adcef8bd324c59` with Ability
+`main` at `6dd12fd71f1c0ddaff15256635aa5e62d501b67f` (core and application plugins
+`1.0.0-beta.4`). Native bindings now use Ability's published crate dependencies.
 Rust and ArkTS both consume this same Ability directory. Do not copy the runtime
 into the application or substitute a registry package on only one side.
 Zed's existing `Window::prompt` and `PlatformWindow::prompt` interfaces are used
@@ -53,6 +54,63 @@ hvigorw --mode module -p module=entry@default -p product=default \
 `ohpm-rs` resolves the source packages' `workspace:*` dependencies. Use DevEco's
 `hvigorw` and Java runtime when those commands are not on PATH. The scripts in
 `script/` build and package the existing Node, Git, SSH and Rust tools.
+
+Node packaging pins the locally rebuilt v24.22.1 ARM64 archive containing the
+libuv OHOS sandbox fix. In `deps/uv/src/unix/linux.c`, `uv__use_io_uring` includes
+`__OHOS__` in the existing Android seccomp fallback, keeping epoll and thread-pool
+I/O. MateBook app processes otherwise receive `SIGSYS` on `io_uring_setup`
+(syscall 425) during Node startup. `UV_USE_IO_URING=0` does not disable epoll
+batching in this libuv version. Pass the rebuilt archive to `package-node.py`
+with `--archive`; the script checks its SHA256 and rejects the older archive.
+The runtime also probes executable-memory support before V8 initialization.
+Without the required JIT permission it warns and falls back to `--jitless`,
+avoiding V8's fatal `mprotect` assertion. This mode reduces performance and
+cannot run WebAssembly or the built-in `fetch` HTTP parser; permission-enabled
+environments retain JIT. These fixes belong to the Node port, not GPUI or Ability.
+
+### Node JIT permission on MateBook
+
+The entry module requests two restricted permissions for the bundled Node/V8
+engine and its executable launchers:
+
+- `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY` enables JIT memory.
+- `ohos.permission.ALLOW_EXTERNAL_NATIVE_CODE` allows launching independently
+  signed native programs. Without it, BSS rejects the launch before Node starts.
+
+Both must also appear in the signing Profile's `acls.allowed-acls`; module
+declarations alone do not grant them. After requesting them for `dev.zed.ohos`,
+regenerate the debug or release Profile and sign the HAP again. See Huawei's
+[restricted permissions](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/restricted-permissions)
+and [ACL application guide](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/declare-permissions-in-acl).
+
+Application rationale: Zed is a desktop code editor. Its bundled Node.js runtime
+executes user development commands and JavaScript/TypeScript language servers.
+V8 needs anonymous executable memory for JavaScript and WebAssembly compilation;
+WebAssembly is also required by Node's built-in `fetch` HTTP parser. Request this
+permission for the PC runtime to restore those capabilities and JIT performance.
+
+HarmonyOS 7 with target API 26 also requires permissions on each executable:
+an `exec` no longer inherits the app's kernel permissions automatically.
+`package-node.py` sets `independentSign` on the bundled HNPs and adds an ELF
+`.permission` section requesting `ohos.permission.INHERIT_PARENT_PERMISSION`
+before signing. This covers the entire command chain, including the shell,
+npm launchers and reused tool packages; a launcher that loses the grant cannot
+pass it on to Node. Shared libraries keep their original contents and use the
+loading process's identity. See Huawei's
+[binary permission adaptation](https://developer.huawei.com/consumer/cn/doc/doccenter-release-notes/changelogs-for-all-apps-7001#权限管控).
+
+Keep the executable-memory probe: a Profile grant alone does not guarantee that
+the active device policy permits JIT. Validate in Zed's terminal after installation:
+plain `node` must start without the fallback warning, WebAssembly must instantiate
+and execute a module, and `fetch` must complete an HTTP request. Repeat those
+checks in child processes and Workers. The libuv `io_uring` fallback is independent
+of JIT and remains necessary. Run `script/test-node-runtime.cjs` with the bundled
+Node inside Zed's terminal to check WebAssembly and local HTTP `fetch` in all
+three execution contexts; the test must print `PASS Node JIT runtime regression`.
+Verified on a MateBook running HarmonyOS 7/API 26 with both Profile grants:
+plain Node 24.22.1 REPL, WebAssembly and `fetch` in the main process, child process
+and Worker, asynchronous file I/O, npm 11.19.1 and offline npx all pass without
+the `--jitless` fallback.
 
 ## Windows, menus and lifecycle
 
@@ -93,12 +151,184 @@ with the same ID. Managed floating windows use the same cleanup path as their
 window manager. This preserves runtime ownership; it does not restore a GPUI
 view which the application has already released.
 
-The OHOS Cargo configuration uses Zed's existing external-package update
-explanation. Automatic Linux binary replacement is disabled, and Check for
-Updates directs users to install a newer HarmonyOS package. An automatic OHOS
-update channel is not configured.
+The existing local host changes register the Ability updater for manual update
+checks. They still need an actual AppGallery distribution channel and update
+acceptance test; Linux binary replacement remains disabled.
+
+## Mainline integration differences
+
+The local GPUI OHOS patch updates the Ability revision and restores two hooks
+used by this Zed checkout: native application-menu presentation and RGBA screen
+capture delivery. GPUI OHOS upstream removed these hooks when moving to official
+GPUI, which does not yet expose the corresponding application-menu method or
+OHOS frame type. These patches require the parent GPUI workspace; they are not
+standalone changes suitable for merging into GPUI OHOS without coordinating the
+GPUI interface. Zed's prompt protocol is unchanged. Ability has a local
+focus-restoration patch: a successful native focus transfer
+no longer re-shows the previous window, and a failed transfer does not override
+a newer window selection.
+
+The upstream merge retains nested-scroll consumption and moves it to the new
+`ScrollEvent` API. It also retains writable OHOS npm configuration paths and
+build-script checks of the compilation target instead of the macOS build host.
+The application's Tree-sitter language patch must track the parent workspace's
+revision so grammar crates and the parser use one `LanguageFn` type.
+
+The remaining differences, updated after the 2026-10-28 regression, are:
+
+| Area | Current difference | Follow-up |
+| --- | --- | --- |
+| Calls and screen sharing | OHOS selects `livekit_client::mock_client`; real WebRTC playback code is excluded. Native capture alone does not make sharing usable. | Integrate an OHOS WebRTC backend before accepting calls or screen sharing. |
+| Independent windows | Close cancellation and focus return pass on the emulator. OHOS window closure now asks about unsaved edits instead of relying on hot exit. Independent UIAbility launch can briefly change focus. | Validate creation-time input races and non-activating launch separately. Task-center confirmations become visible after leaving the system task center; see below. |
+| Native menus and confirmations | Ability renders native ArkUI controls using the target window's light/dark system resources. Arbitrary editor-theme accent colors are not passed through the unchanged GPUI prompt protocol. | Keep system-theme readability checks separate from matching every editor color. |
+| Power management | GPUI's new `power_mode` and change callback still use their defaults in GPUI OHOS. Thermal notifications are already connected. | Add a generic power-mode bridge so battery-saver frame throttling follows the OS. |
+| Extensions, LSP and debuggers | HTML WASM, HTML/Tailwind/Clangd servers and Node debugging ran on the emulator. Extension platform discovery still reports Linux, and arbitrary Linux executables remain incompatible. | Port native artifacts individually; CodeLLDB needs an OHOS binary or an existing TCP DAP server. |
+| System integrations | Hide-other-apps, dock menus, recent-document lists, primary-selection clipboard and the character palette have no OHOS implementation. Hardware layout fallback remains US. | Implement SDK-supported items and expose unsupported actions accurately. |
+| Permissions and distribution | Persistent file grants and clipboard integration are wired, but enforcement on hardware, cross-application clipboard, and production update delivery need acceptance evidence. | Validate with a real signed distribution and providers. |
+| Crash reporting | Rust panic records and HiAppEvent crash/freeze collection are local. A controlled native crash produced metadata and a system stack log after restart. | Add production reporting separately; the desktop minidump sidecar remains unavailable. |
+
+Terminal behavior is outside this audit. Existing local toolchain, audio,
+updater and language-server work is retained rather than treated as validated
+by this mainline synchronization.
+
+## Capability follow-up (2026-10-28)
+
+Window close recovery now checks that its GPUI window is still alive and owns
+that native window ID before showing or focusing it. Ability stops after a
+successful focus transfer and rechecks the target before its fallback. These
+changes prevent delayed close/creation operations from reviving a closed window
+or overriding a newer window selection. Independent UIAbility launch can still
+briefly change focus before the SDK permits restoration.
+
+JavaScript debug sessions default to the packaged OHOS Node executable and the
+internal debug console. Explicit runtime and console settings, browser sessions,
+and user environment overrides are retained. The adapter process receives the
+same OHOS environment defaults as npm. A JavaScript `debug.json` entry still
+needs its upstream debug type, for example:
+
+```json
+[
+  {
+    "label": "Debug Node script",
+    "adapter": "JavaScript",
+    "type": "pwa-node",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/main.js",
+    "stopOnEntry": true
+  }
+]
+```
+
+CodeLLDB now supports an existing DAP server through `tcp_connection`, without
+first downloading a local adapter:
+
+```json
+[
+  {
+    "label": "Connect to CodeLLDB",
+    "adapter": "CodeLLDB",
+    "tcp_connection": { "host": "127.0.0.1", "port": 4711 },
+    "request": "launch",
+    "program": "/path/on/debug-host/app",
+    "cwd": "/path/on/debug-host"
+  }
+]
+```
+
+A local CodeLLDB executable still requires an OHOS build configured through
+`dap.CodeLLDB.binary`. Built-in Clangd and Rust-analyzer use the packaged tools
+through PATH; `lsp.<server>.binary.ignore_system_version` must remain `false`.
+Their desktop download fallback now explains the OHOS requirement instead of
+fetching an incompatible Linux artifact. Existing extension WIT versions still
+report Linux, so these changes do not make every extension's native downloads
+compatible with OHOS.
+
+The desktop CLI installation action is omitted from OHOS. Rust panic records
+are persisted under `logs/rust-panics`, with write errors reported and without
+blocking on a metadata lock held by the panicking thread. The OHOS host observes
+HiAppEvent native crashes and freezes, including events delivered after restart,
+and stores metadata and available system logs under `logs/native-crashes`.
+It retains five reports with up to 8 MiB of copied system logs per report.
+These local records are separate from the desktop minidump upload protocol;
+production upload, AppGallery delivery and hardware permission acceptance still
+need their own integration and verification.
+
+The host diagnostics regression can be run with DevEco's TypeScript dependency:
+
+```sh
+NODE_PATH=/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor/node_modules \
+  node script/test-native-diagnostics.cjs
+```
 
 ## Verification limits
+
+On 2026-10-28, the updated ARM64 Release library was fully linked, packaged with
+the API 26 ArkTS host and installed on a new DevEco IDE 2-in-1 emulator. The
+cross-target check, seven `dap_adapters` tests, five native focus restoration
+regressions and the diagnostics retention/size/lifecycle regression passed.
+
+The device run covered a single initial main window, a second independent
+window, save-confirmation cancellation followed by immediate typing, focus
+return after closing the second window, and the native application menu without
+the unsupported CLI installer. The initial task-center run preserved unsaved
+buffers through hot exit without asking for confirmation. Window closure now
+uses the existing save-confirmation workflow on OHOS, including serializable
+buffers in the last window. Explicit application quit retains hot exit. A
+pending close prevents another close workflow for the same window; cancellation
+or a save error clears that guard so closing can be retried.
+GPUI also defers render-surface focus and editor input restoration while a
+native confirmation is pending, so returning from the task center does not
+redirect dialog keystrokes into the document. The existing prompt protocol is
+unchanged. Ability records the cancel choice before asking ArkUI to dismiss,
+because an immediate disappearance callback must not turn cancellation into a
+teardown error. Nine workspace close regressions pass with
+`cargo test -p workspace close_window --lib`. Three prompt-disappearance
+regressions also pass, including synchronous disappearance during Escape.
+
+The rebuilt HAP passed task-center close confirmation for both the main and an
+independent window. Escape and the Cancel button preserve unsaved edits and
+restore typing without another editor click. Typing while the dialog is open
+does not modify the document, and repeated close requests keep one confirmation.
+
+Task-center removal keeps the application alive while confirmation is pending.
+On the tested API 26 emulator, the task center hides the card and covers the
+confirmation until the user leaves the task center. Huawei documents the
+[same behavior for applications with save confirmations](https://consumer.huawei.com/cn/support/content/zh-cn16052671/).
+This is distinct from silently saving and terminating the process. No synthetic
+system input or duplicate Ability launch is used to dismiss the task center.
+
+HTML extension installation and execution, HTML and Tailwind language-server
+startup, packaged Clangd startup and Prettier installation completed. The first
+HAP reused an older npm script launcher and failed with `EACCES`. Repackaging
+the existing Node ELF with the current `package-node.py` ELF launchers and
+preload fixed this. Other native tool payloads were retained byte-for-byte.
+The pinned Node archive URL returned HTTP 404 during this run, so a fresh
+download of that distribution was not validated.
+
+JavaScript debugging reached the entry breakpoint, stepped to the next line,
+read the expected variable, printed the expected output and terminated. GitHub
+API rate limiting prevented automatic adapter installation; the official
+[vscode-js-debug v1.140.0 release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.0)
+was placed in the test application's adapter cache for this run. The fixture
+required `type: "pwa-node"`, as expected by the upstream adapter.
+
+A controlled SIGSEGV in the test Zed process generated an OS `APP_CRASH` event.
+After restart, `NativeDiagnostics` saved `event.json` and a 561,387-byte system
+stack log. Report retention and oversized/missing-log handling were checked by
+the host regression; a real application freeze and Rust panic are separate
+acceptance cases. Evidence is under
+`target/validation/2026-10-28-capabilities/`. The dedicated emulator was stopped
+and deleted after regression; the pre-existing emulator was not operated.
+
+On 2026-10-27, the merged application passed
+`ohrs cargo -a arm64 -- check --release --lib --locked --offline`, nine GPUI
+nested-scroll-related tests, ten Ability input-queue tests, and DevEco API 26
+ArkTS compilation. Dependency metadata confirms one local GPUI, one local
+Ability core and one Tree-sitter language type. The ArkTS build used the
+existing native library only to validate host compilation; no newly linked
+native library or emulator regression was produced in this synchronization.
+The following device results describe the older runtime and additional coverage
+that was not repeated in the 2026-10-28 run.
 
 On 2026-10-24, Ability PR #109 at `b22ac744017d86cb6e7acddfc0f230126c536bff`
 was built into the ARM64 Release library and ArkTS host, then installed on the
@@ -112,8 +342,8 @@ independent settings/workspace windows, focus return, normal close without
 and cancellation were also exercised.
 
 Host regressions and SDK compilation do not establish complete native parity.
-Creation-time input routing, task-center close/cancel visibility, independent
-main-window non-activating launch and hardware-enforced provider permissions
+Creation-time input routing, independent main-window non-activating launch,
+task-center overlay behavior and hardware-enforced provider permissions
 remain separate acceptance items. The SDK does not promise `focus=false` for an
 independent UIAbility main window.
 
