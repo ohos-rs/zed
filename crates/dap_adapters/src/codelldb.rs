@@ -346,10 +346,14 @@ impl DebugAdapter for CodeLldbDebugAdapter {
                     "default": false
                 }
             },
-            "required": ["request"],
+            "anyOf": [
+                { "required": ["request"] },
+                { "required": ["build"] }
+            ],
             "allOf": [
                 {
                     "if": {
+                        "required": ["request"],
                         "properties": {
                             "request": {
                                 "enum": ["launch"]
@@ -369,6 +373,7 @@ impl DebugAdapter for CodeLldbDebugAdapter {
                 },
                 {
                     "if": {
+                        "required": ["request"],
                         "properties": {
                             "request": {
                                 "enum": ["attach"]
@@ -415,6 +420,7 @@ impl DebugAdapter for CodeLldbDebugAdapter {
                         .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into()),
                     port,
                     timeout: connection.timeout,
+                    stdio_proxy: None,
                 }),
                 request_args: self
                     .request_args(delegate, config.config.clone(), &config.label)

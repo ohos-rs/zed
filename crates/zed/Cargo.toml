@@ -2,10 +2,9 @@
 description = "The fast, collaborative code editor."
 edition.workspace = true
 name = "zed"
-version = "1.27.0"
+version = "1.32.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
-authors = ["Zed Team <hi@zed.dev>"]
 default-run = "zed"
 
 [lints]
@@ -59,7 +58,7 @@ name = "zed"
 path = "src/main.rs"
 
 [[bin]]
-name = "zed_visual_test_runner"
+name = "zed-visual-test-runner"
 path = "src/visual_test_runner.rs"
 required-features = ["visual-tests"]
 
@@ -177,6 +176,7 @@ profiling.workspace = true
 project.workspace = true
 project_panel.workspace = true
 project_symbols.workspace = true
+project_bookmarks.workspace = true
 prompt_store.workspace = true
 proto.workspace = true
 recent_projects.workspace = true
@@ -250,6 +250,9 @@ gpui = { workspace = true, features = ["stacker"] }
 http_client_tls.workspace = true
 libc.workspace = true
 util = { workspace = true, features = ["debug-embed"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+sandbox_linux.workspace = true
 
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
 gpui = { workspace = true, features = ["profiler", "wayland", "x11"] }
