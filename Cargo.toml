@@ -3,8 +3,6 @@ resolver = "2"
 exclude = [
     "zed-ohos",
     "vendor/gpui-ohos",
-    "vendor/gpui-ohos/example/ohos/vendor/openharmony-ability",
-    "vendor/gpui-ohos/example/ohos/vendor/openharmony-ability/crates/*",
 ]
 members = [
     "crates/acp_thread",

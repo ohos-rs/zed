@@ -16,18 +16,17 @@ git submodule update --init --recursive
 ```
 
 The current integration merges Zed upstream `main` at
-`37faef81f74fc1bb08be9939c4cffc8ede6ced2f` and uses GPUI OHOS `main` at
-`46ebefc95115a16fb618315431adcef8bd324c59` with Ability
-`main` at `6dd12fd71f1c0ddaff15256635aa5e62d501b67f` (core and application plugins
-`1.0.0-beta.4`). Native bindings now use Ability's published crate dependencies.
-Rust and ArkTS both consume this same Ability directory. Do not copy the runtime
-into the application or substitute a registry package on only one side.
+`37faef81f74fc1bb08be9939c4cffc8ede6ced2f` and uses GPUI OHOS from
+`ohos-rs/gpui-ohos:zed-ohos` (based on `main` at
+`29070c55007a894a41471d8e0e32423c13b618e1`), paired with published Ability
+`1.0.0-beta.5` crates and ohpm HAR packages (no nested `openharmony-ability`
+submodule).
 Zed's existing `Window::prompt` and `PlatformWindow::prompt` interfaces are used
 without additional styling parameters or application-global prompt state.
 The existing terminal changes remain separate from this integration.
 
 The application remains a separate Cargo workspace. The parent workspace
-excludes this project and the nested runtime workspaces so dependency metadata
+excludes this project and `vendor/gpui-ohos` so dependency metadata
 is inherited from each package's actual workspace.
 
 ## Build
@@ -46,12 +45,12 @@ mkdir -p ohos/entry/libs/arm64-v8a
 cp "$sdk_native/llvm/lib/aarch64-linux-ohos/libc++_shared.so" ohos/entry/libs/arm64-v8a/
 cp dist/index.d.ts ohos/entry/src/main/ets/types/libzed/Index.d.ts
 cd ohos
-ohpm-rs install --all
+ohpm install --all
 hvigorw --mode module -p module=entry@default -p product=default \
   -p buildMode=debug assembleHap --no-daemon
 ```
 
-`ohpm-rs` resolves the source packages' `workspace:*` dependencies. Use DevEco's
+`ohpm install --all` installs the published `@ohos-rs/ability*` `1.0.0-beta.5` HAR packages. Use DevEco's
 `hvigorw` and Java runtime when those commands are not on PATH. The scripts in
 `script/` build and package the existing Node, Git, SSH and Rust tools.
 
@@ -157,16 +156,18 @@ acceptance test; Linux binary replacement remains disabled.
 
 ## Mainline integration differences
 
-The local GPUI OHOS patch updates the Ability revision and restores two hooks
-used by this Zed checkout: native application-menu presentation and RGBA screen
-capture delivery. GPUI OHOS upstream removed these hooks when moving to official
-GPUI, which does not yet expose the corresponding application-menu method or
-OHOS frame type. These patches require the parent GPUI workspace; they are not
-standalone changes suitable for merging into GPUI OHOS without coordinating the
-GPUI interface. Zed's prompt protocol is unchanged. Ability has a local
-focus-restoration patch: a successful native focus transfer
-no longer re-shows the previous window, and a failed transfer does not override
-a newer window selection.
+The `ohos-rs/gpui-ohos:zed-ohos` branch (based on `29070c5`) pins the parent Zed
+checkout's `gpui` interface and restores Zed's local integration hooks: native
+application-menu presentation (`show_app_menu`), prompt/close-recovery focus
+guards, and RGBA screen-capture frame delivery. GPUI OHOS upstream removed the
+menu and RGBA capture hooks when moving to official `gpui-pre`, which does not
+yet expose the corresponding application-menu method or OHOS frame type. These
+patches require the parent GPUI workspace; they are not standalone changes
+suitable for merging into GPUI OHOS without coordinating the GPUI interface.
+Zed's prompt protocol is unchanged. Published `openharmony-ability` `1.0.0-beta.5`
+crates and ohpm HAR packages are consumed directly, so the two former local ArkTS
+patches in `WindowManager.ets` and `PromptDialogs.ets` are no longer vendored
+locally.
 
 The upstream merge retains nested-scroll consumption and moves it to the new
 `ScrollEvent` API. It also retains writable OHOS npm configuration paths and
