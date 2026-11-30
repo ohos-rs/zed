@@ -16,9 +16,10 @@ git submodule update --init --recursive
 ```
 
 The current integration merges Zed upstream `main` at
-`37faef81f74fc1bb08be9939c4cffc8ede6ced2f` and uses GPUI OHOS from
+`e442ac5b7dd64dba7b898dcce325ec5ef79b0d11` and uses GPUI OHOS from
 `ohos-rs/gpui-ohos:zed-ohos` (based on `main` at
-`29070c55007a894a41471d8e0e32423c13b618e1`), paired with published Ability
+`4afa6504689cad83863775f1adc871c9cf5db970`, adapted for analytical `PaintedPath`,
+blurred/inset `Shadow`, and `Task<()>` notification dismissal), paired with published Ability
 `1.0.0-beta.5` crates and ohpm HAR packages (no nested `openharmony-ability`
 submodule).
 Zed's existing `Window::prompt` and `PlatformWindow::prompt` interfaces are used
@@ -31,7 +32,7 @@ is inherited from each package's actual workspace.
 
 ## Build
 
-Use the installed DevEco API 26 SDK and the pinned Rust 1.98.1 toolchain.
+Use the installed DevEco API 26 SDK and the pinned Rust 1.100.0 toolchain.
 The application enables the runtime's API-26 input consumption and declares
 HarmonyOS 7.0 / API 26 as its minimum supported version:
 
@@ -114,9 +115,11 @@ the `--jitless` fallback.
 ## Windows, menus and lifecycle
 
 `EntryAbility` loads Zed once. `WorkspaceAbility` hosts subsequent independent
-workspace windows through the shared runtime. The system renders menus and
-prompts, while Zed owns action validation, shortcuts, unsaved-change confirmation,
-workspace persistence and the decision to exit after its last window closes.
+workspace windows through the shared runtime. Zed renders themed GPUI cascading
+application and title-bar menus (`native_menus: false`) while the system renders
+native confirmation prompts, and Zed owns action validation, shortcuts,
+unsaved-change confirmation, workspace persistence and the decision to exit
+after its last window closes.
 The app disables the runtime's extra menu bar and shortcut dispatcher.
 Ability resolves native confirmation colors from the target window's system
 resources, following its light or dark appearance. Zed themes keep their own

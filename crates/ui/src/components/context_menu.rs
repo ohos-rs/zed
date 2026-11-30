@@ -1365,6 +1365,7 @@ impl ContextMenu {
             this.close_submenu(false, cx);
 
             if should_dismiss_parent {
+                this.clicked = true;
                 cx.emit(DismissEvent);
             }
         });

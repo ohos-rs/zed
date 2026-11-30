@@ -111,7 +111,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
     let platform = match gpui_ohos::try_current_platform(
         app,
         gpui_ohos::PlatformOptions {
-            native_menus: true,
+            native_menus: false,
             persist_file_access: true,
         },
     ) {
